@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        repo: [ms-venta, ms-prestamos, ms-almacen, mx-ux, ms-restaurante, ms-parametria, ms-autenticador, ms-extras, ms-clientes, ms-ubicaciones]
+        repo: [ms-venta, ms-prestamos, ms-almacen, mx-ux, ms-restaurante, ms-parametria, ms-autenticador, ms-extras, ms-clientes, ms-ubicaciones,marketplus-web]
     steps:
       - uses: actions/checkout@v4
         with:
