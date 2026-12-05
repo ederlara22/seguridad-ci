@@ -1,23 +1,38 @@
 name: Escanear todos
+
 on:
   workflow_dispatch:
   schedule:
     - cron: "0 6 * * 1"   # lunes 1 AM Lima
+
+permissions:
+  contents: read
+
 jobs:
   escaneo:
     runs-on: ubuntu-latest
     continue-on-error: true
     strategy:
+      fail-fast: false
       matrix:
-        repo: [ms-venta, ms-prestamos, ms-almacen,mx-ux,ms-restaurante,ms-parametria,ms-autenticador,ms-extras,ms-clientes,ms-ubicaciones]   # pon aquí tus micros
+        repo: [ms-venta, ms-prestamos, ms-almacen, mx-ux, ms-restaurante, ms-parametria, ms-autenticador, ms-extras, ms-clientes, ms-ubicaciones]
     steps:
       - uses: actions/checkout@v4
         with:
           repository: ederlara22/${{ matrix.repo }}
           token: ${{ secrets.REPOS_TOKEN }}
           fetch-depth: 0
-      - run: |
+
+      - name: Gitleaks
+        continue-on-error: true
+        run: |
           curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz | tar xz
           ./gitleaks detect --source=. --redact
-      - run: docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.119.0 semgrep scan --config p/owasp-top-ten --config p/java --metrics=off --error
-      - run: docker run --rm -v "$PWD:/src" aquasec/trivy:0.62.1 fs /src --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+
+      - name: Semgrep
+        continue-on-error: true
+        run: docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.119.0 semgrep scan --config p/owasp-top-ten --config p/java --metrics=off --error
+
+      - name: Trivy
+        continue-on-error: true
+        run: docker run --rm -v "$PWD:/src" aquasec/trivy:0.62.1 fs /src --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
