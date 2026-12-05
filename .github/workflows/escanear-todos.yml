@@ -11,13 +11,12 @@ permissions:
 jobs:
   escaneo:
     runs-on: ubuntu-latest
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        repo: [ms-venta, ms-prestamos, ms-almacen, mx-ux, ms-restaurante, ms-parametria, ms-autenticador, ms-extras, ms-clientes, ms-ubicaciones,marketplus-web]
+        repo: [ms-venta, ms-prestamos, ms-almacen, mx-ux, ms-restaurante, ms-parametria, ms-autenticador, ms-extras, ms-clientes, ms-ubicaciones, marketplus-web]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: ederlara22/${{ matrix.repo }}
           token: ${{ secrets.REPOS_TOKEN }}
@@ -26,13 +25,70 @@ jobs:
       - name: Gitleaks
         continue-on-error: true
         run: |
-          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz | tar xz
-          ./gitleaks detect --source=. --redact
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz | tar xz -C /tmp
+          /tmp/gitleaks detect --source=. --redact --report-format json --report-path /tmp/gitleaks.json --exit-code 0
 
       - name: Semgrep
         continue-on-error: true
-        run: docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.119.0 semgrep scan --config p/owasp-top-ten --config p/java --metrics=off --error
+        run: |
+          docker run --rm -v "$PWD:/src" -v /tmp:/out -w /src semgrep/semgrep:1.119.0 \
+            semgrep scan --config p/owasp-top-ten --config p/java --metrics=off --json --output /out/semgrep.json
 
       - name: Trivy
         continue-on-error: true
-        run: docker run --rm -v "$PWD:/src" aquasec/trivy:0.62.1 fs /src --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+        run: |
+          docker run --rm -v "$PWD:/src" -v /tmp:/out aquasec/trivy:0.62.1 \
+            fs /src --scanners vuln,secret,misconfig --severity CRITICAL,HIGH,MEDIUM,LOW \
+            --format json --output /out/trivy.json
+
+      - name: Dependabot
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.REPOS_TOKEN }}
+        run: |
+          gh api --paginate "repos/ederlara22/${{ matrix.repo }}/dependabot/alerts?state=open&per_page=100" > /tmp/dependabot.json
+
+      - name: Convertir a CSV
+        run: |
+          R="${{ matrix.repo }}"
+          touch filas.csv
+          if [ -s /tmp/gitleaks.json ]; then
+            jq -r --arg r "$R" 'if type=="array" then .[] else empty end | [$r,"Gitleaks","HIGH",.RuleID,.File,.StartLine,.Description,"",""] | @csv' /tmp/gitleaks.json >> filas.csv || true
+          fi
+          if [ -s /tmp/semgrep.json ]; then
+            jq -r --arg r "$R" '.results[]? | [$r,"Semgrep",({"ERROR":"HIGH","WARNING":"MEDIUM","INFO":"LOW"}[.extra.severity] // .extra.severity),.check_id,.path,.start.line,(.extra.message|gsub("\n";" ")),"",""] | @csv' /tmp/semgrep.json >> filas.csv || true
+          fi
+          if [ -s /tmp/trivy.json ]; then
+            jq -r --arg r "$R" '.Results[]? | .Target as $t |
+              ((.Vulnerabilities // [])[] | [$r,"Trivy-dependencia",.Severity,.VulnerabilityID,$t,"",(.PkgName+": "+(.Title//"")),.InstalledVersion,(.FixedVersion//"")] | @csv),
+              ((.Misconfigurations // [])[] | [$r,"Trivy-config",.Severity,.ID,$t,"",.Title,"",""] | @csv),
+              ((.Secrets // [])[] | [$r,"Trivy-secreto",.Severity,.RuleID,$t,.StartLine,.Title,"",""] | @csv)' /tmp/trivy.json >> filas.csv || true
+          fi
+          if [ -s /tmp/dependabot.json ]; then
+            jq -r --arg r "$R" 'if type=="array" then .[] else empty end | [$r,"Dependabot",(.security_advisory.severity|ascii_upcase),.security_advisory.ghsa_id,.dependency.manifest_path,"",(.dependency.package.name+": "+.security_advisory.summary),.security_vulnerability.vulnerable_version_range,(.security_vulnerability.first_patched_version.identifier//"")] | @csv' /tmp/dependabot.json >> filas.csv || true
+          fi
+          echo "Hallazgos en $R: $(wc -l < filas.csv)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: filas-${{ matrix.repo }}
+          path: filas.csv
+
+  reporte:
+    needs: escaneo
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: filas-*
+      - name: Unir en un solo CSV
+        run: |
+          printf '\xEF\xBB\xBF' > hallazgos.csv
+          echo '"micro","herramienta","severidad","regla","archivo","linea","descripcion","version_actual","version_corregida"' >> hallazgos.csv
+          cat filas-*/filas.csv >> hallazgos.csv
+          echo "Total hallazgos: $(( $(wc -l < hallazgos.csv) - 1 ))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hallazgos
+          path: hallazgos.csv
